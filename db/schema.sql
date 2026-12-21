@@ -421,6 +421,8 @@ CREATE FUNCTION public.fn_br01_violation(p_player_id integer, p_match_id integer
     LANGUAGE sql STABLE
     AS $$
     SELECT CASE
+        WHEN p.save_id IS DISTINCT FROM m.save_id
+            THEN 'player belongs to a different career save'
         WHEN c.team_id IS NULL
             THEN 'no active contract on ' || m.match_date
         WHEN c.team_id NOT IN (m.home_team_id, m.away_team_id)
@@ -428,6 +430,7 @@ CREATE FUNCTION public.fn_br01_violation(p_player_id integer, p_match_id integer
         ELSE NULL
     END
     FROM match m
+    JOIN player p ON p.player_id = p_player_id
     LEFT JOIN contract c
            ON c.player_id = p_player_id
           AND m.match_date BETWEEN c.start_date AND COALESCE(c.end_date, DATE 'infinity')
@@ -596,7 +599,9 @@ CREATE FUNCTION public.fn_br04_violation(p_match_id integer) RETURNS text
              AND EXISTS (
                  SELECT 1
                  FROM contract c
-                 WHERE c.team_id IN (m.home_team_id, m.away_team_id)
+                 JOIN player cp ON cp.player_id = c.player_id
+                 WHERE cp.save_id = m.save_id
+                   AND c.team_id IN (m.home_team_id, m.away_team_id)
                    AND m.match_date BETWEEN c.start_date AND COALESCE(c.end_date, DATE 'infinity')
                    AND NOT EXISTS (
                        SELECT 1
@@ -853,6 +858,32 @@ CREATE TABLE public.career_award_win (
 
 
 --
+-- Name: career_save; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.career_save (
+    save_id integer NOT NULL,
+    name character varying(100) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_career_save_name_nonblank CHECK ((btrim((name)::text) <> ''::text))
+);
+
+
+--
+-- Name: career_save_save_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.career_save ALTER COLUMN save_id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.career_save_save_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: coach; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1071,6 +1102,7 @@ CREATE TABLE public.match (
     result_summary text,
     is_day_night boolean DEFAULT false NOT NULL,
     match_status character varying(20) DEFAULT 'COMPLETED'::character varying NOT NULL,
+    save_id integer NOT NULL,
     CONSTRAINT ck_match_distinct_teams CHECK ((home_team_id <> away_team_id)),
     CONSTRAINT ck_match_status CHECK (((match_status)::text = ANY (ARRAY[('SCHEDULED'::character varying)::text, ('COMPLETED'::character varying)::text, ('CANCELLED'::character varying)::text])))
 );
@@ -1170,6 +1202,7 @@ CREATE TABLE public.player (
     era_id integer NOT NULL,
     personality_id integer,
     current_agent_id integer,
+    save_id integer NOT NULL,
     CONSTRAINT ck_player_full_name_nonblank CHECK ((btrim((full_name)::text) <> ''::text)),
     CONSTRAINT ck_player_nationality_nonblank CHECK ((btrim((nationality)::text) <> ''::text)),
     CONSTRAINT ck_player_retirement_state CHECK ((((career_status = 'ACTIVE'::public.career_statuses) AND (retirement_date IS NULL)) OR ((career_status = 'RETIRED'::public.career_statuses) AND (retirement_date IS NOT NULL)))),
@@ -1636,6 +1669,14 @@ ALTER TABLE ONLY public.career_award_win
 
 
 --
+-- Name: career_save pk_career_save_save_id; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.career_save
+    ADD CONSTRAINT pk_career_save_save_id PRIMARY KEY (save_id);
+
+
+--
 -- Name: coach pk_coach_staff_id; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1980,7 +2021,7 @@ CREATE INDEX ix_match_home_team_id ON public.match USING btree (home_team_id);
 -- Name: ix_match_scheduled_date; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX ix_match_scheduled_date ON public.match USING btree (match_date) WHERE ((match_status)::text = 'SCHEDULED'::text);
+CREATE INDEX ix_match_scheduled_date ON public.match USING btree (save_id, match_date) WHERE ((match_status)::text = 'SCHEDULED'::text);
 
 
 --
@@ -2127,7 +2168,14 @@ CREATE INDEX ix_treatment_medical_staff_id ON public.treatment USING btree (medi
 -- Name: uq_match_fixture_identity; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_match_fixture_identity ON public.match USING btree (tournament_id, year, match_date, venue_id, LEAST(home_team_id, away_team_id), GREATEST(home_team_id, away_team_id));
+CREATE UNIQUE INDEX uq_match_fixture_identity ON public.match USING btree (save_id, tournament_id, year, match_date, venue_id, LEAST(home_team_id, away_team_id), GREATEST(home_team_id, away_team_id));
+
+
+--
+-- Name: uq_player_save_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_player_save_id ON public.player USING btree (save_id);
 
 
 --
@@ -2395,6 +2443,14 @@ ALTER TABLE ONLY public.match
 
 
 --
+-- Name: match fk_match_save_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.match
+    ADD CONSTRAINT fk_match_save_id FOREIGN KEY (save_id) REFERENCES public.career_save(save_id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+
+--
 -- Name: match fk_match_tournament_id_year; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2456,6 +2512,14 @@ ALTER TABLE ONLY public.player
 
 ALTER TABLE ONLY public.player
     ADD CONSTRAINT fk_player_personality_id FOREIGN KEY (personality_id) REFERENCES public.personality_profile(personality_id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+
+--
+-- Name: player fk_player_save_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.player
+    ADD CONSTRAINT fk_player_save_id FOREIGN KEY (save_id) REFERENCES public.career_save(save_id) ON UPDATE CASCADE ON DELETE RESTRICT;
 
 
 --
@@ -2630,4 +2694,5 @@ ALTER TABLE ONLY public.treatment
 --
 
 INSERT INTO public.schema_migrations (version) VALUES
-    ('20261220000000');
+    ('20261220000000'),
+    ('20261221000000');
